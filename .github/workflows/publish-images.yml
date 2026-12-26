@@ -1,0 +1,142 @@
+name: Build and publish image
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      service:
+        description: Choose one service, or build the most recently changed service
+        type: choice
+        required: true
+        default: last-changed
+        options:
+          - last-changed
+          - gateway
+          - user-service
+          - product-service
+          - order-service
+          - notification-service
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: ghcr-publish
+
+    steps:
+      - name: Check out source history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Choose service
+        id: service
+        env:
+          CHOICE: ${{ inputs.service || 'last-changed' }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          COMMIT_SHA: ${{ github.sha }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+        shell: bash
+        run: |
+          services=(gateway user-service product-service order-service notification-service)
+
+          if [[ "$CHOICE" != "last-changed" ]]; then
+            echo "name=$CHOICE" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          range=""
+          if [[ -n "$PUSH_BEFORE" && "$PUSH_BEFORE" =~ [^0] ]]; then
+            range="$PUSH_BEFORE..$COMMIT_SHA"
+          fi
+
+          latest_time=0
+          latest_service=""
+          for service in "${services[@]}"; do
+            paths=("services/$service")
+            if [[ "$service" == "gateway" ]]; then
+              paths+=(frontend)
+            fi
+
+            if [[ -n "$range" ]]; then
+              changed_at=$(git log -1 --format=%ct "$range" -- "${paths[@]}")
+            else
+              changed_at=$(git log -1 --format=%ct "$COMMIT_SHA" -- "${paths[@]}")
+            fi
+
+            if [[ -n "$changed_at" && "$changed_at" -gt "$latest_time" ]]; then
+              latest_time="$changed_at"
+              latest_service="$service"
+            fi
+          done
+
+          if [[ -z "$latest_service" ]]; then
+            echo "No service changes found; skipping image build."
+          else
+            echo "name=$latest_service" >> "$GITHUB_OUTPUT"
+            echo "Selected $latest_service"
+          fi
+
+      - name: Scan repository for secrets
+        uses: mmzaboys/full_scan/actions/gitleaks@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
+
+      - name: Lint Dockerfiles
+        uses: mmzaboys/full_scan/actions/hadolint@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
+
+      - name: Scan Kubernetes manifests
+        uses: mmzaboys/full_scan/actions/iac@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
+        with:
+          iac_Path: k8s_manifist
+
+      - name: Build image
+        id: build_image
+        if: steps.service.outputs.name != ''
+        env:
+          SERVICE: ${{ steps.service.outputs.name }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          owner=$(printf '%s' "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          image="ghcr.io/$owner/microshop-$SERVICE"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-$COMMIT_SHA" >> "$GITHUB_OUTPUT"
+          docker build \
+            --file "services/$SERVICE/Dockerfile" \
+            --tag "$image:sha-$COMMIT_SHA" \
+            .
+
+      - name: Scan image for vulnerabilities
+        if: steps.service.outputs.name != ''
+        uses: mmzaboys/full_scan/actions/trivy-image@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
+        with:
+          image_name: ${{ steps.build_image.outputs.image }}:${{ steps.build_image.outputs.tag }}
+
+      - name: Log in to GHCR
+        if: steps.service.outputs.name != ''
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push image to GHCR
+        if: steps.service.outputs.name != ''
+        env:
+          IMAGE: ${{ steps.build_image.outputs.image }}
+          TAG: ${{ steps.build_image.outputs.tag }}
+        run: |
+          docker push "$IMAGE:$TAG"
+
+          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            docker tag "$IMAGE:$TAG" "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            docker tag "$IMAGE:$TAG" "$IMAGE:$GITHUB_REF_NAME"
+            docker push "$IMAGE:$GITHUB_REF_NAME"
+          fi

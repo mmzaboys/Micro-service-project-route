@@ -44,6 +44,17 @@ Only the gateway is exposed. To run the tests against the compose stack, also ex
 ./scripts/test.sh
 ```
 
+## Build and publish images
+
+The GitHub Actions workflow builds one service and publishes it to GHCR. Pushes to `main` build the
+most recently changed service; **Actions → Build and publish image → Run workflow** lets you choose a
+service or `last-changed`. It runs Gitleaks, Hadolint, Trivy IaC, and an image vulnerability scan
+before pushing. Images get a `sha-<commit>` tag and `latest` on `main`.
+
+Create a GitHub Environment named `ghcr-publish` in **Settings → Environments**. Optionally add
+required reviewers to approve publishing. The workflow uses the short-lived `GITHUB_TOKEN` with
+`packages: write`; no personal access token is required.
+
 ## Run without Docker
 
 Needs Node 20+, PostgreSQL 14+ binaries and `redis-server` on the PATH (run as a non-root user):
