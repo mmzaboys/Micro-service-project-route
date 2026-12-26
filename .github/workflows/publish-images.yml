@@ -94,6 +94,26 @@ jobs:
       - name: Scan repository for secrets
         uses: mmzaboys/full_scan/actions/gitleaks@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
 
+      - name: Generate redacted Gitleaks report
+        if: always()
+        run: |
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/repo" \
+            --workdir /repo \
+            ghcr.io/gitleaks/gitleaks:v8.24.2 \
+            git --redact --report-format json \
+              --report-path /repo/gitleaks-report.json \
+              --exit-code 1 /repo
+
+      - name: Upload redacted Gitleaks report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-redacted-report
+          path: gitleaks-report.json
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Lint Dockerfiles
         uses: mmzaboys/full_scan/actions/hadolint@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
 
