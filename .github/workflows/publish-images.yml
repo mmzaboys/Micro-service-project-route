@@ -97,8 +97,8 @@ jobs:
       - name: Lint Dockerfiles
         uses: mmzaboys/full_scan/actions/hadolint@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
 
-      - name: Set up Trivy for IaC scanning
-        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
 
       - name: Scan Kubernetes manifests
         shell: bash
