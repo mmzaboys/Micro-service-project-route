@@ -46,9 +46,24 @@ spec:
         app.kubernetes.io/name: postgres
         app.kubernetes.io/part-of: microshop
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: postgres
           image: postgres:16-alpine
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 70
+            runAsGroup: 70
           ports:
             - name: postgres
               containerPort: 5432
@@ -103,10 +118,18 @@ spec:
               mountPath: /docker-entrypoint-initdb.d/00-init.sql
               subPath: 00-init.sql
               readOnly: true
+            - name: postgres-tmp
+              mountPath: /tmp
+            - name: postgres-run
+              mountPath: /var/run/postgresql
       volumes:
         - name: init-script
           configMap:
             name: postgres-init
+        - name: postgres-tmp
+          emptyDir: {}
+        - name: postgres-run
+          emptyDir: {}
   volumeClaimTemplates:
     - metadata:
         name: postgres-data

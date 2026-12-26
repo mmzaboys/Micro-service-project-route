@@ -33,9 +33,24 @@ spec:
         app.kubernetes.io/name: redis
         app.kubernetes.io/part-of: microshop
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: redis
           image: redis:7.4-alpine
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 1000
           args:
             - --requirepass
             - "$(REDIS_PASSWORD)"
@@ -86,6 +101,11 @@ spec:
           volumeMounts:
             - name: redis-data
               mountPath: /data
+            - name: redis-tmp
+              mountPath: /tmp
+      volumes:
+        - name: redis-tmp
+          emptyDir: {}
   volumeClaimTemplates:
     - metadata:
         name: redis-data
