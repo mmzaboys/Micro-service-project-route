@@ -1,0 +1,8 @@
+node_modules
+.git
+.env
+.local-run
+coverage
+dist
+build
+npm-debug.log*
