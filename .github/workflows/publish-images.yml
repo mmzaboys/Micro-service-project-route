@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       service:
@@ -24,10 +26,13 @@ permissions:
   packages: write
 
 jobs:
-  build-and-publish:
+  build_and_scan:
+    name: Build and scan image
     runs-on: ubuntu-latest
-    environment:
-      name: ghcr-publish
+    outputs:
+      service: ${{ steps.service.outputs.name }}
+      image: ${{ steps.build_image.outputs.image }}
+      tag: ${{ steps.build_image.outputs.tag }}
 
     steps:
       - name: Check out source history
@@ -40,8 +45,9 @@ jobs:
         env:
           CHOICE: ${{ inputs.service || 'last-changed' }}
           PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          EVENT_NAME: ${{ github.event_name }}
           COMMIT_SHA: ${{ github.sha }}
-          REPOSITORY_OWNER: ${{ github.repository_owner }}
         shell: bash
         run: |
           services=(gateway user-service product-service order-service notification-service)
@@ -54,6 +60,8 @@ jobs:
           range=""
           if [[ -n "$PUSH_BEFORE" && "$PUSH_BEFORE" =~ [^0] ]]; then
             range="$PUSH_BEFORE..$COMMIT_SHA"
+          elif [[ "$EVENT_NAME" == "pull_request" && -n "$PR_BASE" ]]; then
+            range="$PR_BASE..$COMMIT_SHA"
           fi
 
           latest_time=0
@@ -89,10 +97,18 @@ jobs:
       - name: Lint Dockerfiles
         uses: mmzaboys/full_scan/actions/hadolint@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
 
+      - name: Set up Trivy for IaC scanning
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567
+
       - name: Scan Kubernetes manifests
-        uses: mmzaboys/full_scan/actions/iac@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
-        with:
-          iac_Path: k8s_manifist
+        shell: bash
+        run: |
+          if [[ -f .trivyignore ]]; then
+            trivy config --severity CRITICAL,HIGH --exit-code 1 \
+              --ignorefile .trivyignore k8s_manifist
+          else
+            trivy config --severity CRITICAL,HIGH --exit-code 1 k8s_manifist
+          fi
 
       - name: Build image
         id: build_image
@@ -117,8 +133,38 @@ jobs:
         with:
           image_name: ${{ steps.build_image.outputs.image }}:${{ steps.build_image.outputs.tag }}
 
-      - name: Log in to GHCR
+      - name: Save scanned image
         if: steps.service.outputs.name != ''
+        env:
+          IMAGE: ${{ steps.build_image.outputs.image }}
+          TAG: ${{ steps.build_image.outputs.tag }}
+        run: docker save "$IMAGE:$TAG" --output image.tar
+
+      - name: Upload scanned image
+        if: steps.service.outputs.name != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ steps.service.outputs.name }}
+          path: image.tar
+          retention-days: 1
+
+  publish:
+    name: Publish scanned image
+    needs: build_and_scan
+    if: needs.build_and_scan.outputs.service != '' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment:
+      name: ghcr-publish
+    steps:
+      - name: Download scanned image
+        uses: actions/download-artifact@v4
+        with:
+          name: image-${{ needs.build_and_scan.outputs.service }}
+
+      - name: Load scanned image
+        run: docker load --input image.tar
+
+      - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -126,10 +172,9 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Push image to GHCR
-        if: steps.service.outputs.name != ''
         env:
-          IMAGE: ${{ steps.build_image.outputs.image }}
-          TAG: ${{ steps.build_image.outputs.tag }}
+          IMAGE: ${{ needs.build_and_scan.outputs.image }}
+          TAG: ${{ needs.build_and_scan.outputs.tag }}
         run: |
           docker push "$IMAGE:$TAG"
 
