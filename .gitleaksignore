@@ -1,0 +1,6 @@
+# Gitleaks generic-api-key false positives on encrypted SealedSecret ciphertext.
+683129db61ef6bf962dae7ccb621b69d71351584:k8s_manifist/base/sealed-secret.yaml:generic-api-key:10
+683129db61ef6bf962dae7ccb621b69d71351584:k8s_manifist/base/sealed-secret.yaml:generic-api-key:11
+683129db61ef6bf962dae7ccb621b69d71351584:k8s_manifist/base/sealed-secret.yaml:generic-api-key:12
+683129db61ef6bf962dae7ccb621b69d71351584:k8s_manifist/base/sealed-secret.yaml:generic-api-key:13
+683129db61ef6bf962dae7ccb621b69d71351584:k8s_manifist/base/sealed-secret.yaml:generic-api-key:15

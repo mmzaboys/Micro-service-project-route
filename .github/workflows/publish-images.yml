@@ -15,6 +15,7 @@ on:
         default: last-changed
         options:
           - last-changed
+          - all
           - gateway
           - user-service
           - product-service
@@ -30,9 +31,7 @@ jobs:
     name: Build and scan image
     runs-on: ubuntu-latest
     outputs:
-      service: ${{ steps.service.outputs.name }}
-      image: ${{ steps.build_image.outputs.image }}
-      tag: ${{ steps.build_image.outputs.tag }}
+      services: ${{ steps.service.outputs.services }}
 
     steps:
       - name: Check out source history
@@ -52,8 +51,15 @@ jobs:
         run: |
           services=(gateway user-service product-service order-service notification-service)
 
+          if [[ "$CHOICE" == "all" ]]; then
+            services_json=$(printf '"%s",' "${services[@]}")
+            services_json=${services_json%,}
+            echo "services=[$services_json]" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           if [[ "$CHOICE" != "last-changed" ]]; then
-            echo "name=$CHOICE" >> "$GITHUB_OUTPUT"
+            echo "services=[\"$CHOICE\"]" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -85,9 +91,10 @@ jobs:
           done
 
           if [[ -z "$latest_service" ]]; then
+            echo 'services=[]' >> "$GITHUB_OUTPUT"
             echo "No service changes found; skipping image build."
           else
-            echo "name=$latest_service" >> "$GITHUB_OUTPUT"
+            echo "services=[\"$latest_service\"]" >> "$GITHUB_OUTPUT"
             echo "Selected $latest_service"
           fi
 
@@ -126,47 +133,38 @@ jobs:
           exit-code: "1"
 
       - name: Build image
-        id: build_image
-        if: steps.service.outputs.name != ''
+        if: steps.service.outputs.services != '[]'
         env:
-          SERVICE: ${{ steps.service.outputs.name }}
+          SERVICES: ${{ steps.service.outputs.services }}
           REPOSITORY_OWNER: ${{ github.repository_owner }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
           owner=$(printf '%s' "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
-          image="ghcr.io/$owner/microshop-$SERVICE"
-          echo "image=$image" >> "$GITHUB_OUTPUT"
-          echo "tag=sha-$COMMIT_SHA" >> "$GITHUB_OUTPUT"
-          docker build \
-            --file "services/$SERVICE/Dockerfile" \
-            --tag "$image:sha-$COMMIT_SHA" \
-            .
+          mapfile -t services < <(jq -r '.[]' <<< "$SERVICES")
+          images=()
 
-      - name: Scan image for vulnerabilities
-        if: steps.service.outputs.name != ''
-        env:
-          IMAGE: ${{ steps.build_image.outputs.image }}:${{ steps.build_image.outputs.tag }}
-        run: trivy image --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 "$IMAGE"
+          for service in "${services[@]}"; do
+            image="ghcr.io/$owner/microshop-$service:sha-$COMMIT_SHA"
+            echo "Building $image"
+            docker build --file "services/$service/Dockerfile" --tag "$image" .
+            trivy image --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 "$image"
+            images+=("$image")
+          done
 
-      - name: Save scanned image
-        if: steps.service.outputs.name != ''
-        env:
-          IMAGE: ${{ steps.build_image.outputs.image }}
-          TAG: ${{ steps.build_image.outputs.tag }}
-        run: docker save "$IMAGE:$TAG" --output image.tar
+          docker save --output images.tar "${images[@]}"
 
-      - name: Upload scanned image
-        if: steps.service.outputs.name != ''
+      - name: Upload scanned images
+        if: steps.service.outputs.services != '[]'
         uses: actions/upload-artifact@v4
         with:
-          name: image-${{ steps.service.outputs.name }}
-          path: image.tar
+          name: service-images
+          path: images.tar
           retention-days: 1
 
   publish:
     name: Publish scanned image
     needs: build_and_scan
-    if: needs.build_and_scan.outputs.service != '' && github.event_name != 'pull_request'
+    if: needs.build_and_scan.outputs.services != '[]' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     environment:
       name: ghcr-publish
@@ -174,10 +172,10 @@ jobs:
       - name: Download scanned image
         uses: actions/download-artifact@v4
         with:
-          name: image-${{ needs.build_and_scan.outputs.service }}
+          name: service-images
 
       - name: Load scanned image
-        run: docker load --input image.tar
+        run: docker load --input images.tar
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -188,15 +186,22 @@ jobs:
 
       - name: Push image to GHCR
         env:
-          IMAGE: ${{ needs.build_and_scan.outputs.image }}
-          TAG: ${{ needs.build_and_scan.outputs.tag }}
+          SERVICES: ${{ needs.build_and_scan.outputs.services }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
-          docker push "$IMAGE:$TAG"
+          owner=$(printf '%s' "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          mapfile -t services < <(jq -r '.[]' <<< "$SERVICES")
 
-          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
-            docker tag "$IMAGE:$TAG" "$IMAGE:latest"
-            docker push "$IMAGE:latest"
-          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            docker tag "$IMAGE:$TAG" "$IMAGE:$GITHUB_REF_NAME"
-            docker push "$IMAGE:$GITHUB_REF_NAME"
-          fi
+          for service in "${services[@]}"; do
+            image="ghcr.io/$owner/microshop-$service"
+            docker push "$image:sha-$COMMIT_SHA"
+
+            if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+              docker tag "$image:sha-$COMMIT_SHA" "$image:latest"
+              docker push "$image:latest"
+            elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              docker tag "$image:sha-$COMMIT_SHA" "$image:$GITHUB_REF_NAME"
+              docker push "$image:$GITHUB_REF_NAME"
+            fi
+          done

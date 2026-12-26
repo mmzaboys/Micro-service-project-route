@@ -46,11 +46,11 @@ Only the gateway is exposed. To run the tests against the compose stack, also ex
 
 ## Build and publish images
 
-The GitHub Actions workflow builds one service and publishes it to GHCR. Pushes to `main` build the
-most recently changed service; **Actions → Build and publish image → Run workflow** lets you choose a
-service or `last-changed`. It runs Gitleaks, Hadolint, Trivy IaC, and an image vulnerability scan
-before pushing. Pull requests run the scans without publishing. Images get a `sha-<commit>` tag and
-`latest` on `main`.
+The GitHub Actions workflow builds selected service images and publishes them to GHCR. Pushes to
+`main` build the most recently changed service; **Actions → Build and publish image → Run workflow**
+lets you choose one service, `all`, or `last-changed`. It runs Gitleaks, Hadolint, Trivy IaC, and
+image vulnerability scans before pushing. Pull requests run the scans without publishing. Images
+get a `sha-<commit>` tag and `latest` on `main`.
 
 Create a GitHub Environment named `ghcr-publish` in **Settings → Environments**. After scans pass,
 publishing waits for any required environment approval. The workflow uses the short-lived
