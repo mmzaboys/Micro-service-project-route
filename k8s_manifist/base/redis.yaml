@@ -106,12 +106,36 @@ spec:
               mountPath: /tmp
         - name: redis-exporter
           image: oliver006/redis_exporter:v1.58.0
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
           ports:
             - containerPort: 9121
               name: metrics
           env:
             - name: REDIS_ADDR
               value: "redis://127.0.0.1:6379"
+          startupProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            periodSeconds: 10
           resources:
             requests:
               memory: 64Mi
