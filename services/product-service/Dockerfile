@@ -8,6 +8,8 @@ RUN npm ci --omit=dev
 
 FROM node:20-alpine
 
+RUN apk upgrade --no-cache && rm -rf /usr/local/lib/node_modules/npm
+
 ENV NODE_ENV=production
 ENV PORT=3002
 

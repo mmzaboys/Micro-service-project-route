@@ -4,3 +4,8 @@
 683129db61ef6bf962dae7ccb621b69d71351584:k8s_manifist/base/sealed-secret.yaml:generic-api-key:12
 683129db61ef6bf962dae7ccb621b69d71351584:k8s_manifist/base/sealed-secret.yaml:generic-api-key:13
 683129db61ef6bf962dae7ccb621b69d71351584:k8s_manifist/base/sealed-secret.yaml:generic-api-key:15
+594052a3780a51981a2fb4b72a1a050c8a1973ab:helm/microshop/templates/sealed-secret.yaml:generic-api-key:11
+594052a3780a51981a2fb4b72a1a050c8a1973ab:helm/microshop/templates/sealed-secret.yaml:generic-api-key:12
+594052a3780a51981a2fb4b72a1a050c8a1973ab:helm/microshop/templates/sealed-secret.yaml:generic-api-key:13
+594052a3780a51981a2fb4b72a1a050c8a1973ab:helm/microshop/templates/sealed-secret.yaml:generic-api-key:14
+594052a3780a51981a2fb4b72a1a050c8a1973ab:helm/microshop/templates/sealed-secret.yaml:generic-api-key:16
