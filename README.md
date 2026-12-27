@@ -46,17 +46,21 @@ Only the gateway is exposed. To run the tests against the compose stack, also ex
 
 ## Build and publish images
 
-The GitHub Actions workflow builds selected service images and publishes them to GHCR. Pushes to
-`main` build the most recently changed service; **Actions → Build and publish image → Run workflow**
-lets you choose one service, `all`, or `last-changed`. The build job uploads images as the
-`service-images` artifact. A separate scan job runs Gitleaks, Hadolint, Trivy IaC, and image
-vulnerability scans, then uploads a `security-scan-reports` artifact. Scan findings are
-report-only: they do not stop the build artifact or GHCR publish. Pull requests run without
-publishing. Images get a `sha-<commit>` tag and `latest` on `main`.
+Container builds run only when manually started from **Actions → Build containers → Run workflow**.
+Choose one service, `all`, or `last-changed`. The workflow builds and uploads a `service-images`
+artifact, runs Gitleaks, Semgrep SAST, Hadolint, and Trivy image scans, then uploads reports as
+`container-scan-reports`. Findings are report-only for now and do not prevent GHCR publishing.
+Images get a `sha-<commit>` tag and `latest` on `main`.
 
-Create a GitHub Environment named `ghcr-publish` in **Settings → Environments**. After the scan
-job completes, publishing waits for any required environment approval. The workflow uses the short-lived
-`GITHUB_TOKEN` with `packages: write`; no personal access token is required.
+The separate **Security scans** workflow runs on pushes and pull requests to `main`. It scans
+secrets, Dockerfiles, and Kubernetes manifests, and uploads reports as `push-scan-reports`.
+Findings are non-blocking while the manifests are being hardened.
+
+Create a GitHub Environment named `ghcr-publish` in **Settings → Environments**. Publishing waits
+for any required environment approval. The workflow uses `GITHUB_TOKEN` with `packages: write`.
+For existing GHCR packages, grant this repository **Write** access under each package's
+**Package settings → Manage Actions access**; otherwise the registry can deny pushes even when
+workflow login succeeds.
 
 ## Run without Docker
 

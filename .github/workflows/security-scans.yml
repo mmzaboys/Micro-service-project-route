@@ -1,0 +1,70 @@
+name: Security scans
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Scan pushed code and Kubernetes manifests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Scan source for secrets
+        uses: mmzaboys/full_scan/actions/gitleaks@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
+        continue-on-error: true
+
+      - name: Generate redacted Gitleaks report
+        if: always()
+        continue-on-error: true
+        run: |
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/repo" \
+            --workdir /repo \
+            ghcr.io/gitleaks/gitleaks:v8.24.2 \
+            git --redact --report-format json \
+              --report-path /repo/gitleaks-report.json \
+              --exit-code 0 /repo
+
+      - name: Lint Dockerfiles
+        continue-on-error: true
+        run: |
+          for dockerfile in services/*/Dockerfile; do
+            service=$(basename "$(dirname "$dockerfile")")
+            docker run --rm -i hadolint/hadolint:v2.12.0 \
+              /bin/hadolint --format json --no-fail - \
+              < "$dockerfile" \
+              > "hadolint-$service.json"
+          done
+
+      - name: Scan Kubernetes manifests with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: k8s_manifist
+          severity: CRITICAL,HIGH
+          format: json
+          output: k8s-trivy-report.json
+          exit-code: "0"
+        continue-on-error: true
+
+      - name: Upload security scan reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: push-scan-reports
+          path: |
+            gitleaks-report.json
+            hadolint-*.json
+            k8s-trivy-report.json
+          if-no-files-found: ignore
+          retention-days: 7

@@ -1,15 +1,10 @@
-name: Build and publish image
+name: Build containers
 
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
     inputs:
       service:
-        description: Choose one service, or build the most recently changed service
+        description: Choose one service, all services, or the most recently changed service
         type: choice
         required: true
         default: last-changed
@@ -24,12 +19,13 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
-  build:
-    name: Build images
+  build_and_scan:
+    name: Build and scan containers
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       services: ${{ steps.service.outputs.services }}
 
@@ -42,10 +38,7 @@ jobs:
       - name: Choose service
         id: service
         env:
-          CHOICE: ${{ inputs.service || 'last-changed' }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          EVENT_NAME: ${{ github.event_name }}
+          CHOICE: ${{ inputs.service }}
           COMMIT_SHA: ${{ github.sha }}
         shell: bash
         run: |
@@ -63,13 +56,6 @@ jobs:
             exit 0
           fi
 
-          range=""
-          if [[ -n "$PUSH_BEFORE" && "$PUSH_BEFORE" =~ [^0] ]]; then
-            range="$PUSH_BEFORE..$COMMIT_SHA"
-          elif [[ "$EVENT_NAME" == "pull_request" && -n "$PR_BASE" ]]; then
-            range="$PR_BASE..$COMMIT_SHA"
-          fi
-
           latest_time=0
           latest_service=""
           for service in "${services[@]}"; do
@@ -78,12 +64,7 @@ jobs:
               paths+=(frontend)
             fi
 
-            if [[ -n "$range" ]]; then
-              changed_at=$(git log -1 --format=%ct "$range" -- "${paths[@]}")
-            else
-              changed_at=$(git log -1 --format=%ct "$COMMIT_SHA" -- "${paths[@]}")
-            fi
-
+            changed_at=$(git log -1 --format=%ct "$COMMIT_SHA" -- "${paths[@]}")
             if [[ -n "$changed_at" && "$changed_at" -gt "$latest_time" ]]; then
               latest_time="$changed_at"
               latest_service="$service"
@@ -98,7 +79,7 @@ jobs:
             echo "Selected $latest_service"
           fi
 
-      - name: Build image
+      - name: Build images
         if: steps.service.outputs.services != '[]'
         env:
           SERVICES: ${{ steps.service.outputs.services }}
@@ -124,29 +105,9 @@ jobs:
         with:
           name: service-images
           path: images.tar
-          retention-days: 1
+          retention-days: 7
 
-  scan:
-    name: Scan source and images
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out source history
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Download image artifact
-        if: needs.build.outputs.services != '[]'
-        uses: actions/download-artifact@v4
-        with:
-          name: service-images
-
-      - name: Load images
-        if: needs.build.outputs.services != '[]'
-        run: docker load --input images.tar
-
-      - name: Scan repository for secrets
+      - name: Scan source for secrets
         uses: mmzaboys/full_scan/actions/gitleaks@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
         continue-on-error: true
 
@@ -162,25 +123,40 @@ jobs:
               --report-path /repo/gitleaks-report.json \
               --exit-code 0 /repo
 
-      - name: Lint Dockerfiles
-        uses: mmzaboys/full_scan/actions/hadolint@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
+      - name: Run Semgrep SAST
         continue-on-error: true
+        run: |
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/src" \
+            --workdir /src \
+            semgrep/semgrep@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40 \
+            semgrep scan --config p/security-audit --metrics=off --json \
+              --output semgrep-report.json .
 
-      - name: Scan Kubernetes manifests
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          scan-type: config
-          scan-ref: k8s_manifist
-          severity: CRITICAL,HIGH
-          format: json
-          output: trivy-config-report.json
-          exit-code: "0"
+      - name: Lint Dockerfiles
+        env:
+          SERVICES: ${{ steps.service.outputs.services }}
         continue-on-error: true
+        run: |
+          mapfile -t services < <(jq -r '.[]' <<< "$SERVICES")
+          for service in "${services[@]}"; do
+            docker run --rm -i hadolint/hadolint:v2.12.0 \
+              /bin/hadolint --format json --no-fail - \
+              < "services/$service/Dockerfile" \
+              > "hadolint-$service.json"
+          done
+
+      - name: Set up Trivy
+        if: steps.service.outputs.services != '[]'
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514
+        with:
+          version: v0.77.0
+          cache: true
 
       - name: Scan built images
-        if: needs.build.outputs.services != '[]'
+        if: steps.service.outputs.services != '[]'
         env:
-          SERVICES: ${{ needs.build.outputs.services }}
+          SERVICES: ${{ steps.service.outputs.services }}
           REPOSITORY_OWNER: ${{ github.repository_owner }}
           COMMIT_SHA: ${{ github.sha }}
         continue-on-error: true
@@ -193,7 +169,7 @@ jobs:
             image="ghcr.io/$owner/microshop-$service:sha-$COMMIT_SHA"
             report="trivy-image-$service.json"
             echo "Scanning $image"
-            if ! trivy image --scanners vuln --severity CRITICAL,HIGH \
+            if ! trivy image --scanners vuln,secret --severity CRITICAL,HIGH \
               --ignore-unfixed --exit-code 0 --format json \
               --output "$report" "$image"; then
               scan_failed=1
@@ -202,32 +178,36 @@ jobs:
 
           exit "$scan_failed"
 
-      - name: Upload scan reports
+      - name: Upload security scan reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: security-scan-reports
+          name: container-scan-reports
           path: |
             gitleaks-report.json
-            trivy-config-report.json
+            semgrep-report.json
+            hadolint-*.json
             trivy-image-*.json
           if-no-files-found: ignore
           retention-days: 7
 
   publish:
-    name: Publish built image
-    needs: [build, scan]
-    if: always() && needs.build.result == 'success' && needs.build.outputs.services != '[]' && github.event_name != 'pull_request'
+    name: Publish images to GHCR
+    needs: build_and_scan
+    if: needs.build_and_scan.outputs.services != '[]'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     environment:
       name: ghcr-publish
     steps:
-      - name: Download scanned image
+      - name: Download image artifact
         uses: actions/download-artifact@v4
         with:
           name: service-images
 
-      - name: Load scanned image
+      - name: Load images
         run: docker load --input images.tar
 
       - name: Log in to GHCR
@@ -237,24 +217,31 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push image to GHCR
+      - name: Push images
         env:
-          SERVICES: ${{ needs.build.outputs.services }}
+          SERVICES: ${{ needs.build_and_scan.outputs.services }}
           REPOSITORY_OWNER: ${{ github.repository_owner }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
           owner=$(printf '%s' "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
           mapfile -t services < <(jq -r '.[]' <<< "$SERVICES")
 
+          push_image() {
+            if ! docker push "$1"; then
+              echo "::error::GHCR denied the push. Grant this repository Write access in the package's Manage Actions access settings."
+              return 1
+            fi
+          }
+
           for service in "${services[@]}"; do
             image="ghcr.io/$owner/microshop-$service"
-            docker push "$image:sha-$COMMIT_SHA"
+            push_image "$image:sha-$COMMIT_SHA"
 
             if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
               docker tag "$image:sha-$COMMIT_SHA" "$image:latest"
-              docker push "$image:latest"
+              push_image "$image:latest"
             elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
               docker tag "$image:sha-$COMMIT_SHA" "$image:$GITHUB_REF_NAME"
-              docker push "$image:$GITHUB_REF_NAME"
+              push_image "$image:$GITHUB_REF_NAME"
             fi
           done
