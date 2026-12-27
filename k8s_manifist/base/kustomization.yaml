@@ -12,3 +12,4 @@ resources:
   - notification.yaml   
   - pgsql.yaml  
   - redis.yaml    
+  - servicemonitors-additional.yaml
