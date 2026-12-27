@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   scan:
-    name: Scan pushed code and Kubernetes manifests
+    name: Full source, dependency, image, and IaC scans
     runs-on: ubuntu-latest
     steps:
       - name: Check out source history
@@ -20,6 +20,9 @@ jobs:
           fetch-depth: 0
 
       - name: Scan source for secrets
+        id: gitleaks
+        if: always()
+        continue-on-error: true
         uses: mmzaboys/full_scan/actions/gitleaks@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
 
       - name: Generate redacted Gitleaks report
@@ -34,8 +37,52 @@ jobs:
               --report-path /repo/gitleaks-report.json \
               --exit-code 0 /repo
 
-      - name: Lint Dockerfiles
+      - name: Set up Node.js
+        id: setup-node
         if: always()
+        continue-on-error: true
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Audit all Node.js dependencies
+        id: npm-audit
+        if: always()
+        continue-on-error: true
+        run: |
+          audit_failed=0
+          for package in \
+            services/gateway \
+            services/user-service \
+            services/product-service \
+            services/order-service \
+            services/notification-service \
+            tests; do
+            report="npm-audit-$(basename "$package").json"
+            echo "Auditing $package"
+            if ! (cd "$package" && npm audit --audit-level=high --json) \
+              > "$GITHUB_WORKSPACE/$report"; then
+              audit_failed=1
+            fi
+          done
+          exit "$audit_failed"
+
+      - name: Run Semgrep SAST
+        id: semgrep
+        if: always()
+        continue-on-error: true
+        run: |
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/src" \
+            --workdir /src \
+            semgrep/semgrep@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40 \
+            semgrep scan --error --config p/security-audit --metrics=off --json \
+              --output semgrep-report.json .
+
+      - name: Lint Dockerfiles
+        id: hadolint
+        if: always()
+        continue-on-error: true
         run: |
           lint_failed=0
           for dockerfile in services/*/Dockerfile; do
@@ -49,16 +96,86 @@ jobs:
           done
           exit "$lint_failed"
 
-      - name: Scan Helm chart with Trivy
+      - name: Set up Trivy
+        id: setup-trivy
         if: always()
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        continue-on-error: true
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514
         with:
-          scan-type: config
-          scan-ref: helm/microshop
-          severity: CRITICAL,HIGH
-          format: json
-          output: k8s-trivy-report.json
-          exit-code: "1"
+          version: v0.77.0
+          cache: true
+
+      - name: Scan repository files for vulnerabilities and secrets
+        id: trivy-fs
+        if: always()
+        continue-on-error: true
+        run: |
+          trivy fs --scanners vuln,secret --severity HIGH,CRITICAL \
+            --ignore-unfixed --exit-code 1 --format json \
+            --output trivy-filesystem-report.json .
+
+      - name: Scan Kubernetes manifests
+        id: trivy-kubernetes
+        if: always()
+        continue-on-error: true
+        run: |
+          trivy config --severity HIGH,CRITICAL --exit-code 1 \
+            --format json --output trivy-kubernetes-report.json k8s_manifist
+
+      - name: Scan Helm chart
+        id: trivy-helm
+        if: always()
+        continue-on-error: true
+        run: |
+          trivy config --severity HIGH,CRITICAL --exit-code 1 \
+            --format json --output trivy-helm-report.json helm/microshop
+
+      - name: Scan Docker Compose configuration
+        id: trivy-compose
+        if: always()
+        continue-on-error: true
+        run: |
+          trivy config --severity HIGH,CRITICAL --exit-code 1 \
+            --format json --output trivy-compose-report.json docker-compose.yml
+
+      - name: Build all service images for scanning
+        id: build-images
+        if: always()
+        continue-on-error: true
+        run: |
+          build_failed=0
+          for service in gateway user-service product-service order-service notification-service; do
+            image="local/microshop-$service:$GITHUB_SHA"
+            echo "Building $image"
+            if ! docker build --file "services/$service/Dockerfile" --tag "$image" .; then
+              build_failed=1
+            fi
+          done
+          exit "$build_failed"
+
+      - name: Scan all service images
+        id: trivy-images
+        if: always()
+        continue-on-error: true
+        run: |
+          scan_failed=0
+          for service in gateway user-service product-service order-service notification-service; do
+            image="local/microshop-$service:$GITHUB_SHA"
+            report="trivy-image-$service.json"
+            if ! docker image inspect "$image" >/dev/null 2>&1; then
+              echo "::error::Image was not built; cannot scan $image"
+              scan_failed=1
+              continue
+            fi
+
+            echo "Scanning $image"
+            if ! trivy image --scanners vuln,secret --severity HIGH,CRITICAL \
+              --ignore-unfixed --exit-code 1 --format json \
+              --output "$report" "$image"; then
+              scan_failed=1
+            fi
+          done
+          exit "$scan_failed"
 
       - name: Upload security scan reports
         if: always()
@@ -67,7 +184,41 @@ jobs:
           name: push-scan-reports
           path: |
             gitleaks-report.json
+            npm-audit-*.json
+            semgrep-report.json
             hadolint-*.json
-            k8s-trivy-report.json
+            trivy-*-report.json
+            trivy-image-*.json
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Fail if any scan or image build failed
+        if: always()
+        env:
+          GITLEAKS: ${{ steps.gitleaks.outcome }}
+          NODE_SETUP: ${{ steps.setup-node.outcome }}
+          NPM_AUDIT: ${{ steps.npm-audit.outcome }}
+          SEMGREP: ${{ steps.semgrep.outcome }}
+          HADOLINT: ${{ steps.hadolint.outcome }}
+          TRIVY_SETUP: ${{ steps.setup-trivy.outcome }}
+          TRIVY_FILESYSTEM: ${{ steps.trivy-fs.outcome }}
+          TRIVY_KUBERNETES: ${{ steps.trivy-kubernetes.outcome }}
+          TRIVY_HELM: ${{ steps.trivy-helm.outcome }}
+          TRIVY_COMPOSE: ${{ steps.trivy-compose.outcome }}
+          IMAGE_BUILD: ${{ steps.build-images.outcome }}
+          TRIVY_IMAGES: ${{ steps.trivy-images.outcome }}
+        run: |
+          failed=0
+          for check in \
+            GITLEAKS NODE_SETUP NPM_AUDIT SEMGREP HADOLINT TRIVY_SETUP \
+            TRIVY_FILESYSTEM TRIVY_KUBERNETES TRIVY_HELM TRIVY_COMPOSE \
+            IMAGE_BUILD TRIVY_IMAGES; do
+            outcome="${!check}"
+            if [[ "$outcome" != "success" ]]; then
+              echo "::error::$check completed with outcome: $outcome"
+              failed=1
+            else
+              echo "$check passed."
+            fi
+          done
+          exit "$failed"

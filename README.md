@@ -52,9 +52,12 @@ artifact, runs Gitleaks, Semgrep SAST, Hadolint, and Trivy image scans, then upl
 `container-scan-reports`. Findings are report-only for now and do not prevent GHCR publishing.
 Images get a `sha-<commit>` tag and `latest` on `main`.
 
-The separate **Security scans** workflow runs on pushes and pull requests to `main`. It scans
-secrets, Dockerfiles, and Kubernetes manifests, and uploads reports as `push-scan-reports`.
-Findings are non-blocking while the manifests are being hardened.
+The separate **Security scans** workflow runs on pushes and pull requests to `main`. It blocks on
+secret findings, Semgrep SAST findings, HIGH/CRITICAL dependency and filesystem vulnerabilities,
+Dockerfile lint findings, HIGH/CRITICAL findings in Kubernetes, Helm, and Compose configuration,
+and fixable HIGH/CRITICAL findings in all five built service images. It runs the full set of scans,
+uploads available reports as `push-scan-reports`, then fails the workflow if any scan or image
+build failed.
 
 Create a GitHub Environment named `ghcr-publish` in **Settings → Environments**. Publishing waits
 for any required environment approval. The workflow uses `GITHUB_TOKEN` with `packages: write`.
