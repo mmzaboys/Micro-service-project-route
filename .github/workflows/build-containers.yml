@@ -225,11 +225,12 @@ jobs:
         run: |
           owner=$(printf '%s' "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
           mapfile -t services < <(jq -r '.[]' <<< "$SERVICES")
+          push_failed=0
 
           push_image() {
             if ! docker push "$1"; then
-              echo "::error::GHCR denied the push. Grant this repository Write access in the package's Manage Actions access settings."
-              return 1
+              echo "::error::GHCR denied $1. Grant this repository Write access in that package's Manage Actions access settings."
+              push_failed=1
             fi
           }
 
@@ -245,3 +246,5 @@ jobs:
               push_image "$image:$GITHUB_REF_NAME"
             fi
           done
+
+          exit "$push_failed"
