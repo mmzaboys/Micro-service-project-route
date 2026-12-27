@@ -1,0 +1,7 @@
+services:
+  gateway:
+    replicas: 2
+ingress:
+  host: gateway.dev.local
+sealedSecret:
+  enabled: false

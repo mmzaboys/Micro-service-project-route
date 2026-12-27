@@ -21,7 +21,6 @@ jobs:
 
       - name: Scan source for secrets
         uses: mmzaboys/full_scan/actions/gitleaks@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
-        continue-on-error: true
 
       - name: Generate redacted Gitleaks report
         if: always()
@@ -36,26 +35,30 @@ jobs:
               --exit-code 0 /repo
 
       - name: Lint Dockerfiles
-        continue-on-error: true
+        if: always()
         run: |
+          lint_failed=0
           for dockerfile in services/*/Dockerfile; do
             service=$(basename "$(dirname "$dockerfile")")
-            docker run --rm -i hadolint/hadolint:v2.12.0 \
-              /bin/hadolint --format json --no-fail - \
+            if ! docker run --rm -i hadolint/hadolint:v2.12.0 \
+              /bin/hadolint --format json --failure-threshold style - \
               < "$dockerfile" \
-              > "hadolint-$service.json"
+              > "hadolint-$service.json"; then
+              lint_failed=1
+            fi
           done
+          exit "$lint_failed"
 
-      - name: Scan Kubernetes manifests with Trivy
+      - name: Scan Helm chart with Trivy
+        if: always()
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
-          scan-ref: k8s_manifist
+          scan-ref: helm/microshop
           severity: CRITICAL,HIGH
           format: json
           output: k8s-trivy-report.json
-          exit-code: "0"
-        continue-on-error: true
+          exit-code: "1"
 
       - name: Upload security scan reports
         if: always()

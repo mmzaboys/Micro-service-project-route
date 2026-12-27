@@ -1,0 +1,7 @@
+services:
+  gateway:
+    replicas: 3
+ingress:
+  host: gateway.example.com
+sealedSecret:
+  enabled: false

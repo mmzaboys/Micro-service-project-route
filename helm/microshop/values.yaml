@@ -1,0 +1,128 @@
+imagePullSecrets:
+  - name: ghcr-pull-secret
+
+images:
+  registry: ghcr.io/mmzaboys
+  tag: latest
+  pullPolicy: Always
+
+services:
+  gateway:
+    enabled: true
+    replicas: 2
+    port: 8080
+    servicePort: 80
+    image: microshop-gateway
+    env:
+      - name: REDIS_PASSWORD
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: REDIS_PASSWORD}}
+      - name: JWT_SECRET
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: JWT_SECRET}}
+      - name: INTERNAL_TOKEN
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: INTERNAL_TOKEN}}
+      - name: USER_SERVICE_URL
+        value: "http://user-service:3001"
+      - name: PRODUCT_SERVICE_URL
+        value: "http://product-service:3002"
+      - name: ORDER_SERVICE_URL
+        value: "http://order-service:3003"
+      - name: NOTIFICATION_SERVICE_URL
+        value: "http://notification-service:3004"
+      - name: FRONTEND_DIR
+        value: /app/frontend
+  user-service:
+    enabled: true
+    replicas: 1
+    port: 3001
+    image: microshop-user-service
+    database: users_db
+    env:
+      - name: POSTGRES_USER
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: POSTGRES_USER}}
+      - name: POSTGRES_PASSWORD
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: POSTGRES_PASSWORD}}
+      - name: REDIS_PASSWORD
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: REDIS_PASSWORD}}
+      - name: JWT_SECRET
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: JWT_SECRET}}
+      - name: INTERNAL_TOKEN
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: INTERNAL_TOKEN}}
+      - name: ADMIN_EMAIL
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: ADMIN_EMAIL}}
+      - name: ADMIN_PASSWORD
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: ADMIN_PASSWORD}}
+  product-service:
+    enabled: true
+    replicas: 1
+    port: 3002
+    image: microshop-product-service
+    database: products_db
+    env:
+      - name: POSTGRES_USER
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: POSTGRES_USER}}
+      - name: POSTGRES_PASSWORD
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: POSTGRES_PASSWORD}}
+      - name: REDIS_PASSWORD
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: REDIS_PASSWORD}}
+      - name: INTERNAL_TOKEN
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: INTERNAL_TOKEN}}
+  order-service:
+    enabled: true
+    replicas: 1
+    port: 3003
+    image: microshop-order-service
+    database: orders_db
+    env:
+      - name: POSTGRES_USER
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: POSTGRES_USER}}
+      - name: POSTGRES_PASSWORD
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: POSTGRES_PASSWORD}}
+      - name: REDIS_PASSWORD
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: REDIS_PASSWORD}}
+      - name: INTERNAL_TOKEN
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: INTERNAL_TOKEN}}
+      - name: PRODUCT_SERVICE_URL
+        value: "http://product-service:3002"
+  notification-service:
+    enabled: true
+    replicas: 1
+    port: 3004
+    image: microshop-notification-service
+    database: notifications_db
+    env:
+      - name: POSTGRES_USER
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: POSTGRES_USER}}
+      - name: POSTGRES_PASSWORD
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: POSTGRES_PASSWORD}}
+      - name: REDIS_PASSWORD
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: REDIS_PASSWORD}}
+      - name: INTERNAL_TOKEN
+        valueFrom: {secretKeyRef: {name: microservices-secrets, key: INTERNAL_TOKEN}}
+
+ingress:
+  enabled: true
+  className: nginx
+  host: gateway.local
+  tlsSecret: app-tls-secret
+
+hpa:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 70
+
+postgres:
+  enabled: true
+  image: postgres:16-alpine
+  storage: 5Gi
+
+redis:
+  enabled: true
+  image: redis:7.4-alpine
+  storage: 2Gi
+
+networkPolicy:
+  enabled: true
+
+sealedSecret:
+  enabled: true
