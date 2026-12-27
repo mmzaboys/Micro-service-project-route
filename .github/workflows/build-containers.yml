@@ -80,7 +80,9 @@ jobs:
           fi
 
       - name: Build images
+        id: build_images
         if: steps.service.outputs.services != '[]'
+        continue-on-error: true
         env:
           SERVICES: ${{ steps.service.outputs.services }}
           REPOSITORY_OWNER: ${{ github.repository_owner }}
@@ -89,18 +91,30 @@ jobs:
           owner=$(printf '%s' "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
           mapfile -t services < <(jq -r '.[]' <<< "$SERVICES")
           images=()
+          build_failed=0
 
           for service in "${services[@]}"; do
             image="ghcr.io/$owner/microshop-$service:sha-$COMMIT_SHA"
             echo "Building $image"
-            docker build --file "services/$service/Dockerfile" --tag "$image" .
-            images+=("$image")
+            if docker build --file "services/$service/Dockerfile" --tag "$image" .; then
+              images+=("$image")
+            else
+              build_failed=1
+            fi
           done
 
-          docker save --output images.tar "${images[@]}"
+          if ((${#images[@]})); then
+            docker save --output images.tar "${images[@]}"
+            echo "archive=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "archive=false" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$build_failed"
 
       - name: Upload image artifact
-        if: steps.service.outputs.services != '[]'
+        id: image_artifact
+        if: always() && steps.service.outputs.services != '[]' && steps.build_images.outputs.archive == 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: service-images
@@ -108,8 +122,10 @@ jobs:
           retention-days: 7
 
       - name: Scan source for secrets
-        uses: mmzaboys/full_scan/actions/gitleaks@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
+        id: gitleaks
+        if: always()
         continue-on-error: true
+        uses: mmzaboys/full_scan/actions/gitleaks@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
 
       - name: Generate redacted Gitleaks report
         if: always()
@@ -124,42 +140,53 @@ jobs:
               --exit-code 0 /repo
 
       - name: Run Semgrep SAST
+        id: semgrep
+        if: always()
         continue-on-error: true
         run: |
           docker run --rm \
             --volume "$GITHUB_WORKSPACE:/src" \
             --workdir /src \
             semgrep/semgrep@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40 \
-            semgrep scan --config p/security-audit --metrics=off --json \
+            semgrep scan --error --config p/security-audit --metrics=off --json \
               --output semgrep-report.json .
 
       - name: Lint Dockerfiles
+        id: hadolint
+        if: always()
+        continue-on-error: true
         env:
           SERVICES: ${{ steps.service.outputs.services }}
-        continue-on-error: true
         run: |
+          lint_failed=0
           mapfile -t services < <(jq -r '.[]' <<< "$SERVICES")
           for service in "${services[@]}"; do
-            docker run --rm -i hadolint/hadolint:v2.12.0 \
-              /bin/hadolint --format json --no-fail - \
+            if ! docker run --rm -i hadolint/hadolint:v2.12.0 \
+              /bin/hadolint --format json --failure-threshold style - \
               < "services/$service/Dockerfile" \
-              > "hadolint-$service.json"
+              > "hadolint-$service.json"; then
+              lint_failed=1
+            fi
           done
+          exit "$lint_failed"
 
       - name: Set up Trivy
-        if: steps.service.outputs.services != '[]'
+        id: setup_trivy
+        if: always()
+        continue-on-error: true
         uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514
         with:
           version: v0.77.0
           cache: true
 
       - name: Scan built images
-        if: steps.service.outputs.services != '[]'
+        id: trivy_images
+        if: always() && steps.service.outputs.services != '[]'
+        continue-on-error: true
         env:
           SERVICES: ${{ steps.service.outputs.services }}
           REPOSITORY_OWNER: ${{ github.repository_owner }}
           COMMIT_SHA: ${{ github.sha }}
-        continue-on-error: true
         run: |
           owner=$(printf '%s' "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
           mapfile -t services < <(jq -r '.[]' <<< "$SERVICES")
@@ -168,9 +195,14 @@ jobs:
           for service in "${services[@]}"; do
             image="ghcr.io/$owner/microshop-$service:sha-$COMMIT_SHA"
             report="trivy-image-$service.json"
+            if ! docker image inspect "$image" >/dev/null 2>&1; then
+              echo "::error::Image was not built; cannot scan $image"
+              scan_failed=1
+              continue
+            fi
             echo "Scanning $image"
             if ! trivy image --scanners vuln,secret --severity CRITICAL,HIGH \
-              --ignore-unfixed --exit-code 0 --format json \
+              --ignore-unfixed --exit-code 1 --format json \
               --output "$report" "$image"; then
               scan_failed=1
             fi
@@ -190,6 +222,44 @@ jobs:
             trivy-image-*.json
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Fail if any scan or image build failed
+        id: scan_gate
+        if: always()
+        env:
+          SERVICES: ${{ steps.service.outputs.services }}
+          BUILD_IMAGES: ${{ steps.build_images.outcome }}
+          IMAGE_ARTIFACT: ${{ steps.image_artifact.outcome }}
+          GITLEAKS: ${{ steps.gitleaks.outcome }}
+          SEMGREP: ${{ steps.semgrep.outcome }}
+          HADOLINT: ${{ steps.hadolint.outcome }}
+          TRIVY_SETUP: ${{ steps.setup_trivy.outcome }}
+          TRIVY_IMAGES: ${{ steps.trivy_images.outcome }}
+        run: |
+          failed=0
+          for check in GITLEAKS SEMGREP HADOLINT; do
+            outcome="${!check}"
+            if [[ "$outcome" != "success" ]]; then
+              echo "::error::$check completed with outcome: $outcome"
+              failed=1
+            else
+              echo "$check passed."
+            fi
+          done
+
+          if [[ "$SERVICES" != "[]" ]]; then
+            for check in BUILD_IMAGES IMAGE_ARTIFACT TRIVY_SETUP TRIVY_IMAGES; do
+              outcome="${!check}"
+              if [[ "$outcome" != "success" ]]; then
+                echo "::error::$check completed with outcome: $outcome"
+                failed=1
+              else
+                echo "$check passed."
+              fi
+            done
+          fi
+
+          exit "$failed"
 
   publish:
     name: Publish images to GHCR

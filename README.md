@@ -47,17 +47,42 @@ Only the gateway is exposed. To run the tests against the compose stack, also ex
 ## Build and publish images
 
 Container builds run only when manually started from **Actions → Build containers → Run workflow**.
-Choose one service, `all`, or `last-changed`. The workflow builds and uploads a `service-images`
-artifact, runs Gitleaks, Semgrep SAST, Hadolint, and Trivy image scans, then uploads reports as
-`container-scan-reports`. Findings are report-only for now and do not prevent GHCR publishing.
-Images get a `sha-<commit>` tag and `latest` on `main`.
+Choose one service, `all`, or `last-changed`. The workflow runs Gitleaks, Semgrep SAST, Hadolint,
+and Trivy image scans, uploads reports as `container-scan-reports`, then fails its final gate if
+any scan or image build fails. GHCR publishing only starts after that gate passes. Images get a
+`sha-<commit>` tag and `latest` on `main`. For a full-stack EKS deployment, choose `all` so the
+same commit SHA tag exists for all five images.
 
 The separate **Security scans** workflow runs on pushes and pull requests to `main`. It blocks on
 secret findings, Semgrep SAST findings, HIGH/CRITICAL dependency and filesystem vulnerabilities,
 Dockerfile lint findings, HIGH/CRITICAL findings in Kubernetes, Helm, and Compose configuration,
 and fixable HIGH/CRITICAL findings in all five built service images. It runs the full set of scans,
 uploads available reports as `push-scan-reports`, then fails the workflow if any scan or image
-build failed.
+build failed. Both workflows use the root `.gitleaksignore`; its current fingerprints suppress only
+the known encrypted SealedSecret ciphertext matches.
+
+## Deploy to EKS
+
+The manual **Deploy to EKS** workflow uses GitHub OIDC to assume an AWS role through STS, verifies
+that all five GHCR images exist for the requested tag, then applies the full stack and waits for
+the application Deployments and Postgres/Redis StatefulSets. Run **Build containers** with
+`service=all` first, then provide that run's `sha-<commit>` tag when dispatching **Deploy to EKS**.
+
+Configure a GitHub Environment named `eks-deploy` with these secrets:
+
+- `AWS_ROLE_ARN`: IAM role trusted for this repository's GitHub OIDC identity and allowed to
+  describe the target EKS cluster. Grant the role the required Kubernetes permissions through an
+  EKS access entry/RBAC binding.
+- `GHCR_USERNAME` and `GHCR_PULL_TOKEN`: GHCR account and token with `read:packages`.
+- `K8S_ADMIN_EMAIL`, `K8S_ADMIN_PASSWORD`, `K8S_INTERNAL_TOKEN`, `K8S_JWT_SECRET`
+- `K8S_POSTGRES_USER`, `K8S_POSTGRES_PASSWORD`, `K8S_REDIS_PASSWORD`
+
+The target cluster must be reachable from the GitHub-hosted runner and have a default StorageClass
+and an ingress controller. The deploy-specific Kustomize overlay applies the checked-in base
+resources except the cluster-bound SealedSecret; the workflow creates `microservices-secrets` and
+`ghcr-pull-secret` from the Environment secrets in the `default` namespace. AWS OIDC must be
+enabled for the account, and the role trust policy should be restricted to this repository and the
+`eks-deploy` Environment.
 
 Create a GitHub Environment named `ghcr-publish` in **Settings → Environments**. Publishing waits
 for any required environment approval. The workflow uses `GITHUB_TOKEN` with `packages: write`.
