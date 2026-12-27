@@ -1,0 +1,63 @@
+name: Compose integration tests
+description: Run scripts/test.sh against an isolated Docker Compose stack
+
+runs:
+  using: composite
+  steps:
+    - name: Generate ephemeral test secrets and run the stack
+      shell: bash
+      run: |
+        set -Eeuo pipefail
+
+        ./scripts/generate-secrets.sh
+        set -a
+        source .env
+        set +a
+
+        for name in POSTGRES_PASSWORD REDIS_PASSWORD JWT_SECRET INTERNAL_TOKEN ADMIN_PASSWORD; do
+          printf '::add-mask::%s\n' "${!name}"
+        done
+
+        compose=(
+          docker compose
+          --project-name microshop-ci
+          --file docker-compose.yml
+          --file docker-compose.ci.yml
+        )
+
+        cleanup() {
+          result=$?
+          trap - EXIT
+          if ! "${compose[@]}" down --volumes --remove-orphans; then
+            result=1
+          fi
+          if ! rm -f -- .env; then
+            result=1
+          fi
+          exit "$result"
+        }
+        trap cleanup EXIT
+
+        "${compose[@]}" up --build --detach
+
+        ready=0
+        for attempt in {1..90}; do
+          if curl --fail --silent \
+            "http://127.0.0.1:${GATEWAY_PORT}/api/health" >/dev/null; then
+            ready=1
+            break
+          fi
+          sleep 2
+        done
+
+        if ((ready == 0)); then
+          "${compose[@]}" ps
+          echo "::error::The Compose stack did not become healthy."
+          exit 1
+        fi
+
+        export GATEWAY_URL="http://127.0.0.1:${GATEWAY_PORT}"
+        export REDIS_URL="redis://:${REDIS_PASSWORD}@127.0.0.1:${CI_REDIS_PORT:-6379}"
+        export DATABASE_BASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:${CI_POSTGRES_PORT:-5432}"
+        export PRODUCT_DIRECT_URL="http://127.0.0.1:${CI_PRODUCT_PORT:-3002}"
+        ./scripts/test.sh

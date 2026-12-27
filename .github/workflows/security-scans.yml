@@ -45,6 +45,12 @@ jobs:
         with:
           node-version: 20
 
+      - name: Run Compose integration tests
+        id: integration-tests
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/integration-tests
+
       - name: Audit all Node.js dependencies
         id: npm-audit
         if: always()
@@ -197,6 +203,7 @@ jobs:
         env:
           GITLEAKS: ${{ steps.gitleaks.outcome }}
           NODE_SETUP: ${{ steps.setup-node.outcome }}
+          INTEGRATION_TESTS: ${{ steps.integration-tests.outcome }}
           NPM_AUDIT: ${{ steps.npm-audit.outcome }}
           SEMGREP: ${{ steps.semgrep.outcome }}
           HADOLINT: ${{ steps.hadolint.outcome }}
@@ -210,7 +217,7 @@ jobs:
         run: |
           failed=0
           for check in \
-            GITLEAKS NODE_SETUP NPM_AUDIT SEMGREP HADOLINT TRIVY_SETUP \
+            GITLEAKS NODE_SETUP INTEGRATION_TESTS NPM_AUDIT SEMGREP HADOLINT TRIVY_SETUP \
             TRIVY_FILESYSTEM TRIVY_KUBERNETES TRIVY_HELM TRIVY_COMPOSE \
             IMAGE_BUILD TRIVY_IMAGES; do
             outcome="${!check}"

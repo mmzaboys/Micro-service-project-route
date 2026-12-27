@@ -35,6 +35,12 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Run Compose integration tests
+        id: integration_tests
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/integration-tests
+
       - name: Choose service
         id: service
         env:
@@ -228,6 +234,7 @@ jobs:
         if: always()
         env:
           SERVICES: ${{ steps.service.outputs.services }}
+          INTEGRATION_TESTS: ${{ steps.integration_tests.outcome }}
           BUILD_IMAGES: ${{ steps.build_images.outcome }}
           IMAGE_ARTIFACT: ${{ steps.image_artifact.outcome }}
           GITLEAKS: ${{ steps.gitleaks.outcome }}
@@ -237,7 +244,7 @@ jobs:
           TRIVY_IMAGES: ${{ steps.trivy_images.outcome }}
         run: |
           failed=0
-          for check in GITLEAKS SEMGREP HADOLINT; do
+          for check in INTEGRATION_TESTS GITLEAKS SEMGREP HADOLINT; do
             outcome="${!check}"
             if [[ "$outcome" != "success" ]]; then
               echo "::error::$check completed with outcome: $outcome"

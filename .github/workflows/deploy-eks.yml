@@ -105,7 +105,7 @@ jobs:
         shell: bash
         run: |
           kubectl create secret generic microservices-secrets \
-            --namespace default \
+            --namespace dev \
             --from-literal=ADMIN_EMAIL="$K8S_ADMIN_EMAIL" \
             --from-literal=ADMIN_PASSWORD="$K8S_ADMIN_PASSWORD" \
             --from-literal=INTERNAL_TOKEN="$K8S_INTERNAL_TOKEN" \
@@ -116,7 +116,7 @@ jobs:
             --dry-run=client --output=yaml | kubectl apply -f -
 
           kubectl create secret docker-registry ghcr-pull-secret \
-            --namespace default \
+            --namespace dev \
             --docker-server=ghcr.io \
             --docker-username="$GHCR_USERNAME" \
             --docker-password="$GHCR_PULL_TOKEN" \
@@ -126,12 +126,12 @@ jobs:
         shell: bash
         run: |
           owner=$(printf '%s' "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
-          kubectl apply --kustomize k8s_manifist/overlays/remote
+          kubectl apply --kustomize k8s_manifist/overlays/dev
 
           for service in gateway user-service product-service order-service notification-service; do
             kubectl set image "deployment/$service" \
               "$service=ghcr.io/$owner/microshop-$service:$IMAGE_TAG" \
-              --namespace default
+              --namespace dev
           done
 
       - name: Wait for workloads to become ready
@@ -139,7 +139,7 @@ jobs:
         run: |
           for deployment in gateway user-service product-service order-service notification-service; do
             kubectl rollout status "deployment/$deployment" \
-              --namespace default --timeout=300s
+              --namespace dev --timeout=300s
           done
-          kubectl rollout status statefulset/postgres --namespace default --timeout=300s
-          kubectl rollout status statefulset/redis --namespace default --timeout=300s
+          kubectl rollout status statefulset/postgres --namespace dev --timeout=300s
+          kubectl rollout status statefulset/redis --namespace dev --timeout=300s

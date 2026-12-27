@@ -32,28 +32,39 @@ Events on the `events` stream: `user.registered`, `order.created`, `order.cancel
 ## Run with Docker (recommended)
 
 ```bash
-cp .env.example .env        # change secrets for anything non-local
+./scripts/generate-secrets.sh
 docker compose up --build
 ```
-Open **http://localhost:8080**. Admin demo account: `admin@shop.local` / `admin123`.
+Open **http://localhost:8080**. The admin email is `admin@shop.local`; its randomly generated password is stored in the private `.env` file.
 
-Only the gateway is exposed. To run the tests against the compose stack, also expose Postgres/Redis
-(e.g. a `docker-compose.override.yml` mapping `5432:5432` and `6379:6379`) then:
+Only the gateway is exposed in the regular Compose setup. To run the tests, use the CI-only override,
+which binds Postgres, Redis, and the product service to loopback:
 
 ```bash
+docker compose -f docker-compose.yml -f docker-compose.ci.yml up --build --detach
+set -a
+. ./.env
+set +a
+GATEWAY_URL="http://localhost:${GATEWAY_PORT}" \
+REDIS_URL="redis://:${REDIS_PASSWORD}@localhost:6379" \
+DATABASE_BASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@localhost:5432" \
+PRODUCT_DIRECT_URL=http://localhost:3002 \
 ./scripts/test.sh
+docker compose -f docker-compose.yml -f docker-compose.ci.yml down --volumes
 ```
 
 ## Build and publish images
 
 Container builds run only when manually started from **Actions → Build containers → Run workflow**.
 Choose one service, `all`, or `last-changed`. The workflow runs Gitleaks, Semgrep SAST, Hadolint,
-and Trivy image scans, uploads reports as `container-scan-reports`, then fails its final gate if
-any scan or image build fails. GHCR publishing only starts after that gate passes. Images get a
+Trivy image scans, and the Compose integration suite, uploads reports as `container-scan-reports`,
+then fails its final gate if any test, scan, or image build fails. GHCR publishing only starts after
+that gate passes. Images get a
 `sha-<commit>` tag and `latest` on `main`. For a full-stack EKS deployment, choose `all` so the
 same commit SHA tag exists for all five images.
 
-The separate **Security scans** workflow runs on pushes and pull requests to `main`. It blocks on
+The separate **Security scans** workflow runs the Compose integration suite on pushes and pull
+requests to `main`. It blocks on
 secret findings, Semgrep SAST findings, HIGH/CRITICAL dependency and filesystem vulnerabilities,
 Dockerfile lint findings, HIGH/CRITICAL findings in Kubernetes, Helm, and Compose configuration,
 and fixable HIGH/CRITICAL findings in all five built service images. It runs the full set of scans,

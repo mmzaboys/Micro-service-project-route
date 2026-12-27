@@ -1,0 +1,12 @@
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${CI_POSTGRES_PORT:-5432}:5432"
+
+  redis:
+    ports:
+      - "127.0.0.1:${CI_REDIS_PORT:-6379}:6379"
+
+  product-service:
+    ports:
+      - "127.0.0.1:${CI_PRODUCT_PORT:-3002}:3002"
