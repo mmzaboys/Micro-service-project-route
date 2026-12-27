@@ -48,12 +48,14 @@ Only the gateway is exposed. To run the tests against the compose stack, also ex
 
 The GitHub Actions workflow builds selected service images and publishes them to GHCR. Pushes to
 `main` build the most recently changed service; **Actions → Build and publish image → Run workflow**
-lets you choose one service, `all`, or `last-changed`. It runs Gitleaks, Hadolint, Trivy IaC, and
-image vulnerability scans before pushing. Pull requests run the scans without publishing. Images
-get a `sha-<commit>` tag and `latest` on `main`.
+lets you choose one service, `all`, or `last-changed`. The build job uploads images as the
+`service-images` artifact. A separate scan job runs Gitleaks, Hadolint, Trivy IaC, and image
+vulnerability scans, then uploads a `security-scan-reports` artifact. Scan findings are
+report-only: they do not stop the build artifact or GHCR publish. Pull requests run without
+publishing. Images get a `sha-<commit>` tag and `latest` on `main`.
 
-Create a GitHub Environment named `ghcr-publish` in **Settings → Environments**. After scans pass,
-publishing waits for any required environment approval. The workflow uses the short-lived
+Create a GitHub Environment named `ghcr-publish` in **Settings → Environments**. After the scan
+job completes, publishing waits for any required environment approval. The workflow uses the short-lived
 `GITHUB_TOKEN` with `packages: write`; no personal access token is required.
 
 ## Run without Docker

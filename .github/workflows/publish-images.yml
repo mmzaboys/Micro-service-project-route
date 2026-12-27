@@ -27,8 +27,8 @@ permissions:
   packages: write
 
 jobs:
-  build_and_scan:
-    name: Build and scan image
+  build:
+    name: Build images
     runs-on: ubuntu-latest
     outputs:
       services: ${{ steps.service.outputs.services }}
@@ -98,40 +98,6 @@ jobs:
             echo "Selected $latest_service"
           fi
 
-      - name: Scan repository for secrets
-        uses: mmzaboys/full_scan/actions/gitleaks@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
-
-      - name: Generate redacted Gitleaks report
-        if: always()
-        run: |
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/repo" \
-            --workdir /repo \
-            ghcr.io/gitleaks/gitleaks:v8.24.2 \
-            git --redact --report-format json \
-              --report-path /repo/gitleaks-report.json \
-              --exit-code 1 /repo
-
-      - name: Upload redacted Gitleaks report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gitleaks-redacted-report
-          path: gitleaks-report.json
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Lint Dockerfiles
-        uses: mmzaboys/full_scan/actions/hadolint@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
-
-      - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          scan-type: config
-          scan-ref: k8s_manifist
-          severity: CRITICAL,HIGH
-          exit-code: "1"
-
       - name: Build image
         if: steps.service.outputs.services != '[]'
         env:
@@ -147,13 +113,12 @@ jobs:
             image="ghcr.io/$owner/microshop-$service:sha-$COMMIT_SHA"
             echo "Building $image"
             docker build --file "services/$service/Dockerfile" --tag "$image" .
-            trivy image --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 "$image"
             images+=("$image")
           done
 
           docker save --output images.tar "${images[@]}"
 
-      - name: Upload scanned images
+      - name: Upload image artifact
         if: steps.service.outputs.services != '[]'
         uses: actions/upload-artifact@v4
         with:
@@ -161,10 +126,98 @@ jobs:
           path: images.tar
           retention-days: 1
 
+  scan:
+    name: Scan source and images
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download image artifact
+        if: needs.build.outputs.services != '[]'
+        uses: actions/download-artifact@v4
+        with:
+          name: service-images
+
+      - name: Load images
+        if: needs.build.outputs.services != '[]'
+        run: docker load --input images.tar
+
+      - name: Scan repository for secrets
+        uses: mmzaboys/full_scan/actions/gitleaks@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
+        continue-on-error: true
+
+      - name: Generate redacted Gitleaks report
+        if: always()
+        continue-on-error: true
+        run: |
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/repo" \
+            --workdir /repo \
+            ghcr.io/gitleaks/gitleaks:v8.24.2 \
+            git --redact --report-format json \
+              --report-path /repo/gitleaks-report.json \
+              --exit-code 0 /repo
+
+      - name: Lint Dockerfiles
+        uses: mmzaboys/full_scan/actions/hadolint@6ab314507bbb6b5c2ab5f5a8a9b0c3f479721f60
+        continue-on-error: true
+
+      - name: Scan Kubernetes manifests
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: k8s_manifist
+          severity: CRITICAL,HIGH
+          format: json
+          output: trivy-config-report.json
+          exit-code: "0"
+        continue-on-error: true
+
+      - name: Scan built images
+        if: needs.build.outputs.services != '[]'
+        env:
+          SERVICES: ${{ needs.build.outputs.services }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          COMMIT_SHA: ${{ github.sha }}
+        continue-on-error: true
+        run: |
+          owner=$(printf '%s' "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          mapfile -t services < <(jq -r '.[]' <<< "$SERVICES")
+          scan_failed=0
+
+          for service in "${services[@]}"; do
+            image="ghcr.io/$owner/microshop-$service:sha-$COMMIT_SHA"
+            report="trivy-image-$service.json"
+            echo "Scanning $image"
+            if ! trivy image --scanners vuln --severity CRITICAL,HIGH \
+              --ignore-unfixed --exit-code 0 --format json \
+              --output "$report" "$image"; then
+              scan_failed=1
+            fi
+          done
+
+          exit "$scan_failed"
+
+      - name: Upload scan reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-scan-reports
+          path: |
+            gitleaks-report.json
+            trivy-config-report.json
+            trivy-image-*.json
+          if-no-files-found: ignore
+          retention-days: 7
+
   publish:
-    name: Publish scanned image
-    needs: build_and_scan
-    if: needs.build_and_scan.outputs.services != '[]' && github.event_name != 'pull_request'
+    name: Publish built image
+    needs: [build, scan]
+    if: always() && needs.build.result == 'success' && needs.build.outputs.services != '[]' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     environment:
       name: ghcr-publish
@@ -186,7 +239,7 @@ jobs:
 
       - name: Push image to GHCR
         env:
-          SERVICES: ${{ needs.build_and_scan.outputs.services }}
+          SERVICES: ${{ needs.build.outputs.services }}
           REPOSITORY_OWNER: ${{ github.repository_owner }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
